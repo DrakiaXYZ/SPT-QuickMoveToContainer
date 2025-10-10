@@ -1,6 +1,7 @@
 ﻿using SPT.Reflection.Patching;
 using BepInEx;
 using DrakiaXYZ.QuickMoveToContainer.Helpers;
+using DrakiaXYZ.QuickMoveToContainer.VersionChecker;
 using EFT.InventoryLogic;
 using EFT.UI;
 using HarmonyLib;
@@ -10,18 +11,24 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 
-using GameSettingsClass = GClass1053;
+using GameSettingsClass = GClass1085;
 using Bsg.GameSettings;
 using System.Threading.Tasks;
+using SPT.Reflection.Utils;
 
 namespace DrakiaXYZ.QuickMoveToContainer
 {
-    [BepInPlugin("xyz.drakia.quickmovetocontainer", "DrakiaXYZ-QuickMoveToContainer", "1.3.0")]
-    [BepInDependency("com.SPT.core", "3.11.0")]
+    [BepInPlugin("xyz.drakia.quickmovetocontainer", "DrakiaXYZ-QuickMoveToContainer", "1.4.0")]
+    [BepInDependency("com.SPT.core", "4.0.0")]
     public class QuickMovePlugin : BaseUnityPlugin
     {
         private void Awake()
         {
+            if (!TarkovVersion.CheckEftVersion(Logger, Info, Config))
+            {
+                throw new Exception($"Invalid EFT Version");
+            }
+
             Settings.Init(Config);
 
             new QuickFindPatch().Enable();
@@ -37,7 +44,9 @@ namespace DrakiaXYZ.QuickMoveToContainer
 
         protected override MethodBase GetTargetMethod()
         {
-            _windowListField = AccessTools.Field(typeof(ItemUiContext), "list_0");
+            _windowListField = AccessTools.GetDeclaredFields(typeof(ItemUiContext)).Single(x => 
+                x.FieldType.IsGenericType && x.FieldType.GetGenericTypeDefinition() == typeof(List<>)
+            );
             _windowLootItemField = AccessTools.GetDeclaredFields(typeof(GridWindow)).Single(x => x.FieldType == typeof(CompoundItem));
 
             Type windowContainerType = AccessTools.FirstInner(typeof(ItemUiContext), x => x.GetField("WindowType") != null);
