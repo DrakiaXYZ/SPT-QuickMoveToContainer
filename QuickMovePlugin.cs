@@ -1,25 +1,23 @@
-﻿using SPT.Reflection.Patching;
-using BepInEx;
+﻿using BepInEx;
+using Bsg.GameSettings;
 using DrakiaXYZ.QuickMoveToContainer.Helpers;
 using DrakiaXYZ.QuickMoveToContainer.VersionChecker;
 using EFT.InventoryLogic;
+using EFT.Settings.Game;
 using EFT.UI;
 using HarmonyLib;
+using SPT.Reflection.Patching;
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-
-using GameSettingsClass = GClass1085;
-using Bsg.GameSettings;
 using System.Threading.Tasks;
-using SPT.Reflection.Utils;
 
 namespace DrakiaXYZ.QuickMoveToContainer
 {
-    [BepInPlugin("xyz.drakia.quickmovetocontainer", "DrakiaXYZ-QuickMoveToContainer", "1.4.0")]
-    [BepInDependency("com.SPT.core", "4.0.0")]
+    [BepInPlugin("xyz.drakia.quickmovetocontainer", "DrakiaXYZ-QuickMoveToContainer", "1.5.0")]
+    [BepInDependency("com.SPT.core", "4.1.0")]
     public class QuickMovePlugin : BaseUnityPlugin
     {
         private void Awake()
@@ -39,27 +37,23 @@ namespace DrakiaXYZ.QuickMoveToContainer
     public class QuickFindPatch : ModulePatch
     {
         private static FieldInfo _windowListField;
-        private static FieldInfo _windowLootItemField;
-        private static FieldInfo _windowContainerWindowField;
+        private static FieldInfo _windowItemField;
+        private static FieldInfo _windowDataWindowField;
 
         protected override MethodBase GetTargetMethod()
         {
-            _windowListField = AccessTools.GetDeclaredFields(typeof(ItemUiContext)).Single(x => 
-                x.FieldType.IsGenericType && x.FieldType.GetGenericTypeDefinition() == typeof(List<>)
-            );
-            _windowLootItemField = AccessTools.GetDeclaredFields(typeof(GridWindow)).Single(x => x.FieldType == typeof(CompoundItem));
+            _windowListField = AccessTools.Field(typeof(ItemUiContext), "_windows");
+            _windowItemField = AccessTools.Field(typeof(GridWindow), "_item");
+            _windowDataWindowField = AccessTools.Field(typeof(ItemUiContext.WindowData), "Window");
 
-            Type windowContainerType = AccessTools.FirstInner(typeof(ItemUiContext), x => x.GetField("WindowType") != null);
-            _windowContainerWindowField = AccessTools.Field(windowContainerType, "Window");
-
-            return typeof(InteractionsHandlerClass).GetMethod(nameof(InteractionsHandlerClass.QuickFindAppropriatePlace));
+            return typeof(ItemManipulator).GetMethod(nameof(ItemManipulator.QuickFindAppropriatePlace));
         }
 
         [PatchPrefix]
-        public static void PatchPrefix(Item item, ref IEnumerable<CompoundItem> targets, InteractionsHandlerClass.EMoveItemOrder order)
+        public static void PatchPrefix(Item item, ref IEnumerable<CompoundItem> targets, ItemManipulator.EMoveItemOrder order)
         {
             // If `order` doesn't have `MoveToAnotherSide` set, don't do anything
-            if (!order.HasFlag(InteractionsHandlerClass.EMoveItemOrder.MoveToAnotherSide))
+            if (!order.HasFlag(ItemManipulator.EMoveItemOrder.MoveToAnotherSide))
             {
                 return;
             }
@@ -79,18 +73,18 @@ namespace DrakiaXYZ.QuickMoveToContainer
             targets = newTargets;
         }
 
-        private static List<CompoundItem> FindTargetContainers(EFT.InventoryLogic.IContainer itemContainer)
+        private static List<CompoundItem> FindTargetContainers(IContainer itemContainer)
         {
             var gridWindowList = new List<CompoundItem>();
 
             IList openWindowList = (IList)_windowListField.GetValue(ItemUiContext.Instance);
             for (int i = openWindowList.Count - 1; i >= 0; i--)
             {
-                var window = _windowContainerWindowField.GetValue(openWindowList[i]);
+                var window = _windowDataWindowField.GetValue(openWindowList[i]);
                 if (window.GetType() == typeof(GridWindow))
                 {
                     GridWindow gridWindow = (GridWindow)window;
-                    CompoundItem windowLootItem = _windowLootItemField.GetValue(gridWindow) as CompoundItem;
+                    CompoundItem windowLootItem = _windowItemField.GetValue(gridWindow) as CompoundItem;
 
                     // Skip if the gridWindow contains the container the item is coming from
                     if (Enumerable.Contains(windowLootItem.Containers, itemContainer))
@@ -116,13 +110,13 @@ namespace DrakiaXYZ.QuickMoveToContainer
     {
         protected override MethodBase GetTargetMethod()
         {
-            return typeof(GameSettingsClass).GetConstructors().First();
+            return typeof(GameSettingsGroup).GetConstructors().First();
         }
 
         [PatchPostfix]
-        public static void PatchPostfix(ref GameSetting<GameSettingsClass.EPriorityWindowMode> ___PriorityWindowMode)
+        public static void PatchPostfix(ref GameSetting<GameSettingsGroup.EPriorityWindowMode> ___PriorityWindowMode)
         {
-            ___PriorityWindowMode = new CustomDisabledSetting<GameSettingsClass.EPriorityWindowMode>("Settings/Game/PriorityWindowMode", GameSettingsClass.EPriorityWindowMode.Disabled, null);
+            ___PriorityWindowMode = new CustomDisabledSetting<GameSettingsGroup.EPriorityWindowMode>("Settings/Game/PriorityWindowMode", GameSettingsGroup.EPriorityWindowMode.Disabled, null);
         }
 
         private class CustomDisabledSetting<T> : StateGameSetting<T>
