@@ -1,4 +1,5 @@
 ﻿using BepInEx;
+using BepInEx.Unity.IL2CPP;
 using Bsg.GameSettings;
 using DrakiaXYZ.QuickMoveToContainer.Helpers;
 using DrakiaXYZ.QuickMoveToContainer.VersionChecker;
@@ -6,51 +7,47 @@ using EFT.InventoryLogic;
 using EFT.Settings.Game;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using System;
-using System.Collections;
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
+using Il2CppCollections = Il2CppSystem.Collections.Generic;
+using Il2CppEnumerable = Il2CppSystem.Linq.Enumerable;
 
 namespace DrakiaXYZ.QuickMoveToContainer
 {
-    [BepInPlugin("xyz.drakia.quickmovetocontainer", "DrakiaXYZ-QuickMoveToContainer", "1.5.0")]
-    [BepInDependency("com.SPT.core", "4.1.0")]
-    public class QuickMovePlugin : BaseUnityPlugin
+    [BepInPlugin("xyz.drakia.quickmovetocontainer", "DrakiaXYZ-QuickMoveToContainer", "1.6.0")]
+    [BepInDependency("com.sptushonka.core", "~5.0.0")]
+    public class QuickMovePlugin : BasePlugin
     {
-        private void Awake()
+        public override void Load()
         {
-            if (!TarkovVersion.CheckEftVersion(Logger, Info, Config))
+            if (!TarkovVersion.CheckEftVersion(Log, MetadataHelper.GetMetadata(this), Config))
             {
-                throw new Exception($"Invalid EFT Version");
+                // Don't throw here, BepInEx 6 drops a plugin that throws in Load and the config menu error would never be shown
+                return;
             }
 
             Settings.Init(Config);
 
             new QuickFindPatch().Enable();
             new DisablePriorityWindowPatch().Enable();
+
+            ModulePatch.Summarise("QuickMoveToContainer");
         }
     }
 
     public class QuickFindPatch : ModulePatch
     {
-        private static FieldInfo _windowListField;
-        private static FieldInfo _windowItemField;
-        private static FieldInfo _windowDataWindowField;
-
         protected override MethodBase GetTargetMethod()
         {
-            _windowListField = AccessTools.Field(typeof(ItemUiContext), "_windows");
-            _windowItemField = AccessTools.Field(typeof(GridWindow), "_item");
-            _windowDataWindowField = AccessTools.Field(typeof(ItemUiContext.WindowData), "Window");
-
-            return typeof(ItemManipulator).GetMethod(nameof(ItemManipulator.QuickFindAppropriatePlace));
+            return AccessTools.DeclaredMethod(
+                typeof(ItemManipulator),
+                nameof(ItemManipulator.QuickFindAppropriatePlace),
+                new[] { typeof(Item), typeof(ItemController), typeof(Il2CppCollections.IEnumerable<CompoundItem>), typeof(ItemManipulator.EMoveItemOrder), typeof(bool) });
         }
 
         [PatchPrefix]
-        public static void PatchPrefix(Item item, ref IEnumerable<CompoundItem> targets, ItemManipulator.EMoveItemOrder order)
+        public static void PatchPrefix(Item item, ref Il2CppCollections.IEnumerable<CompoundItem> targets, ItemManipulator.EMoveItemOrder order)
         {
             // If `order` doesn't have `MoveToAnotherSide` set, don't do anything
             if (!order.HasFlag(ItemManipulator.EMoveItemOrder.MoveToAnotherSide))
@@ -60,34 +57,31 @@ namespace DrakiaXYZ.QuickMoveToContainer
 
             // Find the currently active containers
             var itemContainer = item.Parent.Container;
-            List<CompoundItem> targetContainers = FindTargetContainers(itemContainer);
-            if (targetContainers.Count == 0)
+            Il2CppCollections.List<CompoundItem> newTargets = FindTargetContainers(itemContainer);
+            if (newTargets.Count == 0)
             {
                 return;
             }
 
-            var newTargets = new List<CompoundItem>();
-            newTargets.AddRange(targetContainers);
+            // Our containers go first, followed by the original targets
             newTargets.AddRange(targets);
-
-            targets = newTargets;
+            targets = newTargets.Cast<Il2CppCollections.IEnumerable<CompoundItem>>();
         }
 
-        private static List<CompoundItem> FindTargetContainers(IContainer itemContainer)
+        private static Il2CppCollections.List<CompoundItem> FindTargetContainers(IContainer itemContainer)
         {
-            var gridWindowList = new List<CompoundItem>();
+            var gridWindowList = new Il2CppCollections.List<CompoundItem>();
 
-            IList openWindowList = (IList)_windowListField.GetValue(ItemUiContext.Instance);
+            var openWindowList = ItemUiContext.Instance._windows;
             for (int i = openWindowList.Count - 1; i >= 0; i--)
             {
-                var window = _windowDataWindowField.GetValue(openWindowList[i]);
-                if (window.GetType() == typeof(GridWindow))
+                GridWindow gridWindow = openWindowList[i].Window.TryCast<GridWindow>();
+                if (gridWindow != null)
                 {
-                    GridWindow gridWindow = (GridWindow)window;
-                    CompoundItem windowLootItem = _windowItemField.GetValue(gridWindow) as CompoundItem;
+                    CompoundItem windowLootItem = gridWindow._item;
 
                     // Skip if the gridWindow contains the container the item is coming from
-                    if (Enumerable.Contains(windowLootItem.Containers, itemContainer))
+                    if (Il2CppEnumerable.Contains(windowLootItem.Containers, itemContainer))
                     {
                         continue;
                     }
@@ -110,23 +104,26 @@ namespace DrakiaXYZ.QuickMoveToContainer
     {
         protected override MethodBase GetTargetMethod()
         {
-            return typeof(GameSettingsGroup).GetConstructors().First();
+            // The interop type also has an IntPtr constructor, so ask for the game's one explicitly
+            return AccessTools.DeclaredConstructor(typeof(GameSettingsGroup), Type.EmptyTypes);
         }
 
         [PatchPostfix]
-        public static void PatchPostfix(ref GameSetting<GameSettingsGroup.EPriorityWindowMode> ___PriorityWindowMode)
+        public static void PatchPostfix(GameSettingsGroup __instance)
         {
-            ___PriorityWindowMode = new CustomDisabledSetting<GameSettingsGroup.EPriorityWindowMode>("Settings/Game/PriorityWindowMode", GameSettingsGroup.EPriorityWindowMode.Disabled, null);
+            // The game runs every new value through the pre-processor, so the setting can never be anything but Disabled
+            Il2CppSystem.Func<GameSettingsGroup.EPriorityWindowMode, GameSettingsGroup.EPriorityWindowMode> preProcessor =
+                new Func<GameSettingsGroup.EPriorityWindowMode, GameSettingsGroup.EPriorityWindowMode>(AlwaysDisabled);
+
+            __instance.PriorityWindowMode = new StateGameSetting<GameSettingsGroup.EPriorityWindowMode>(
+                "Settings/Game/PriorityWindowMode",
+                GameSettingsGroup.EPriorityWindowMode.Disabled,
+                preProcessor);
         }
 
-        private class CustomDisabledSetting<T> : StateGameSetting<T>
+        private static GameSettingsGroup.EPriorityWindowMode AlwaysDisabled(GameSettingsGroup.EPriorityWindowMode value)
         {
-            public CustomDisabledSetting(string key, T defaultValue, Func<T, T> preProcessor) : base(key, defaultValue, preProcessor) { }
-
-#pragma warning disable CS1998
-            // Setting is disabled, so don't allow setting its value
-            public override async Task SetValue(T value) { }
-#pragma warning restore CS199
+            return GameSettingsGroup.EPriorityWindowMode.Disabled;
         }
     }
 }
